@@ -8,18 +8,13 @@ impl MetaVoteContract {
     // ************************
 
     #[payable]
-    /// called from the user account, with a ECDSA signature (ethereum signatures & the evm account)
-    /// if confirmed by the operator, it moves to "delegated"
-    pub fn pre_delegate_evm_address(&mut self, evm_address: String, signature: String) {
-        assert_one_yocto();
-        // minimal checks to avoid common mistakes (e.g. send with .evmp.near)
-        assert!(
-            !evm_address.contains("."),
-            "evm_address can not contain dots"
+    /// New pre-delegations are refused. An entry already stored can still be
+    /// confirmed or removed by the operator. There is no more mpDAO on Ethereum.
+    pub fn pre_delegate_evm_address(&mut self, _evm_address: String, _signature: String) {
+        require!(
+            false,
+            "EVM delegation is deprecated. New pre-delegations are not accepted."
         );
-        let account_id = env::predecessor_account_id();
-        self.evm_pre_delegation
-            .insert(evm_address, (account_id.into(), signature));
     }
 
     pub fn get_pre_delegate_evm_address(&self, evm_address: String) -> Option<&(String, String)> {

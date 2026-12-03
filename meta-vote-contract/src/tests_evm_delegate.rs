@@ -36,15 +36,24 @@ fn new_contract() -> MetaVoteContract {
     )
 }
 
-fn pre_delegate(contract: &mut MetaVoteContract, account: &str) {
-    testing_env!(context(account).attached_deposit(1).build());
-    contract.pre_delegate_evm_address(ETH.to_string(), format!("sig-{account}"));
+fn store_pre_delegate(contract: &mut MetaVoteContract, account: &str, signature: &str) {
+    contract
+        .evm_pre_delegation
+        .insert(ETH.to_string(), (account.to_string(), signature.to_string()));
+}
+
+#[test]
+#[should_panic(expected = "EVM delegation is deprecated. New pre-delegations are not accepted.")]
+fn new_pre_delegation_is_rejected() {
+    let mut contract = new_contract();
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.pre_delegate_evm_address(ETH.to_string(), "sig".to_string());
 }
 
 #[test]
 fn operator_confirms_expected_account() {
     let mut contract = new_contract();
-    pre_delegate(&mut contract, "alice.near");
+    store_pre_delegate(&mut contract, "alice.near", "sig-alice.near");
     testing_env!(context("operator.near").attached_deposit(1).build());
     contract.operator_confirm_delegated_evm_address(ETH.to_string(), "alice.near".to_string(), "sig-alice.near".to_string());
     assert_eq!(
@@ -57,9 +66,9 @@ fn operator_confirms_expected_account() {
 #[should_panic(expected = "belongs to mallory.near, expected alice.near")]
 fn overwritten_pre_delegation_is_not_confirmed() {
     let mut contract = new_contract();
-    pre_delegate(&mut contract, "alice.near");
-    // attacker overwrites the entry after the operator verified alice's signature
-    pre_delegate(&mut contract, "mallory.near");
+    store_pre_delegate(&mut contract, "alice.near", "sig-alice.near");
+    // the entry was replaced after the operator verified alice's signature
+    store_pre_delegate(&mut contract, "mallory.near", "sig-mallory.near");
     testing_env!(context("operator.near").attached_deposit(1).build());
     contract.operator_confirm_delegated_evm_address(
         ETH.to_string(),
@@ -72,10 +81,8 @@ fn overwritten_pre_delegation_is_not_confirmed() {
 #[should_panic(expected = "is not the one that was verified")]
 fn same_account_with_swapped_signature_is_not_confirmed() {
     let mut contract = new_contract();
-    pre_delegate(&mut contract, "alice.near");
-    // alice (the verified account) replaces her signature after the operator checked it
-    testing_env!(context("alice.near").attached_deposit(1).build());
-    contract.pre_delegate_evm_address(ETH.to_string(), "invalid-sig".to_string());
+    // the verified account's signature was replaced after the operator checked it
+    store_pre_delegate(&mut contract, "alice.near", "invalid-sig");
     testing_env!(context("operator.near").attached_deposit(1).build());
     contract.operator_confirm_delegated_evm_address(
         ETH.to_string(),

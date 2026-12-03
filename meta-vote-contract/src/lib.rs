@@ -237,6 +237,10 @@ impl MetaVoteContract {
             "Pay {} yoctos for the registration cost",
             self.registration_cost
         );
+        require!(
+            encrypted_data.len() <= MAX_AIRDROP_DATA_BYTES,
+            format!("Airdrop data exceeds {} bytes.", MAX_AIRDROP_DATA_BYTES)
+        );
         self.associated_user_data
             .insert(&env::predecessor_account_id().into(), encrypted_data);
     }
@@ -697,14 +701,26 @@ impl MetaVoteContract {
         contract_address: &ContractAddress,
         votable_object_id: &VotableObjId,
     ) {
+        require!(
+            voting_power >= MIN_VOTE_POWER,
+            "Voting power must be at least 100 VP."
+        );
+        require!(
+            contract_address.len() <= MAX_VOTE_TARGET_BYTES,
+            format!("Vote target exceeds {} bytes.", MAX_VOTE_TARGET_BYTES)
+        );
+        require!(
+            votable_object_id.len() <= MAX_VOTE_TARGET_BYTES,
+            format!("Vote id exceeds {} bytes.", MAX_VOTE_TARGET_BYTES)
+        );
         assert!(
             voter.available_voting_power >= voting_power,
             "Not enough free voting power. You have {}, requested {}.",
             voter.available_voting_power,
             voting_power
         );
-        // The limit only applies when this vote would create a NEW contract_address entry.
-        // Adding votes to an address the voter already uses must always be possible.
+        // The address limit applies only when this vote creates a new contract_address.
+        // Objects under an address the voter already uses are capped separately.
         assert!(
             voter.vote_positions.get(contract_address).is_some()
                 || voter.vote_positions.len() < self.max_voting_positions as u64,
@@ -715,6 +731,15 @@ impl MetaVoteContract {
         let mut votes_for_address =
             voter.get_vote_position_for_address(&voter_id, &contract_address);
         let mut votes = votes_for_address.get(&votable_object_id).unwrap_or(0_u128);
+        if votes_for_address.get(votable_object_id).is_none() {
+            require!(
+                votes_for_address.len() < MAX_VOTE_OBJECTS_PER_ADDRESS,
+                format!(
+                    "Cannot exceed {} votes for one address.",
+                    MAX_VOTE_OBJECTS_PER_ADDRESS
+                )
+            );
+        }
 
         voter.available_voting_power -= voting_power;
         votes += voting_power;

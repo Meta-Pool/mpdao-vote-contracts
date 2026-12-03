@@ -62,7 +62,7 @@ fn setup_delegation() -> (MetaVoteContract, u128) {
     add_voter(&mut contract, "bob.near");
     let voter_id = "alice.near".to_string();
     let mut alice = contract.internal_get_voter(&voter_id);
-    let amount = 40 * 10u128.pow(24);
+    let amount = MIN_VOTE_POWER;
     let delegate = "bob.near".to_string();
     let contract_address = delegated();
     contract.internal_create_voting_position(
@@ -151,7 +151,7 @@ fn contract_with_frozen_vote(freeze_end_ms: u64) -> (MetaVoteContract, u128) {
     let mut contract = new_contract();
     let voter_id = "carol.near".to_string();
     let mut voter = contract.internal_get_voter(&voter_id);
-    contract.internal_create_locking_position(&mut voter, 100 * ONE_MPDAO, 60);
+    contract.internal_create_locking_position(&mut voter, 200 * ONE_MPDAO, 60);
     contract.voters.insert(&voter_id, &voter);
     let power = contract.internal_get_voter(&voter_id).available_voting_power;
     testing_env!(context("carol.near").build());
@@ -207,7 +207,7 @@ fn setup_self_delegation() -> (MetaVoteContract, u128, u128, u128) {
     let mut contract = new_contract();
     let voter_id = "alice.near".to_string();
     let mut alice = contract.internal_get_voter(&voter_id);
-    contract.internal_create_locking_position(&mut alice, 100 * ONE_MPDAO, 60);
+    contract.internal_create_locking_position(&mut alice, 1_000 * ONE_MPDAO, 60);
     let locked = alice.available_voting_power;
     contract.voters.insert(&voter_id, &alice);
 

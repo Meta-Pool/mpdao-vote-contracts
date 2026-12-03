@@ -240,10 +240,10 @@ fn full_voter_can_still_add_votes_to_existing_address() {
     buy(&mut contract, "v.near", 10 * ONE_NEAR, None, None);
     testing_env!(context("v.near").build());
     for i in 0..5 {
-        contract.vote(U128(ONE_MPDAO), format!("a{}.near", i), "x".to_string());
+        contract.vote(U128(MIN_VOTE_POWER), format!("a{}.near", i), "x".to_string());
     }
     // already at the max: more power on an existing address must work
-    contract.vote(U128(ONE_MPDAO), "a0.near".to_string(), "x".to_string());
+    contract.vote(U128(MIN_VOTE_POWER), "a0.near".to_string(), "x".to_string());
 }
 
 #[test]
@@ -279,12 +279,57 @@ fn avail_to_sell_requires_one_yocto() {
 }
 
 #[test]
+#[should_panic(expected = "Voting power must be at least 100 VP.")]
+fn zero_power_vote_is_rejected() {
+    let mut contract = contract_with_near_buys();
+    buy(&mut contract, "v.near", ONE_NEAR, None, None);
+    testing_env!(context("v.near").build());
+    contract.vote(U128(0), "app.near".to_string(), "prop".to_string());
+}
+
+#[test]
+#[should_panic(expected = "Vote id exceeds 128 bytes.")]
+fn overlong_vote_id_is_rejected() {
+    let mut contract = contract_with_near_buys();
+    buy(&mut contract, "v.near", ONE_NEAR, None, None);
+    testing_env!(context("v.near").build());
+    contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), "x".repeat(129));
+}
+
+#[test]
+#[should_panic(expected = "Cannot exceed 256 votes for one address.")]
+fn vote_object_cap_is_enforced() {
+    let mut contract = new_contract();
+    let voter_id = "v.near".to_string();
+    let mut voter = contract.internal_get_voter(&voter_id);
+    // 60 days is 1x, so this lock covers 257 votes of 100 VP. The last one is rejected.
+    contract.internal_create_locking_position(
+        &mut voter,
+        (MAX_VOTE_OBJECTS_PER_ADDRESS as u128 + 1) * 100 * ONE_MPDAO,
+        60,
+    );
+    contract.voters.insert(&voter_id, &voter);
+    for i in 0..=MAX_VOTE_OBJECTS_PER_ADDRESS {
+        testing_env!(context("v.near").build());
+        contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), i.to_string());
+    }
+}
+
+#[test]
+#[should_panic(expected = "Airdrop data exceeds 4096 bytes.")]
+fn airdrop_payload_is_bounded() {
+    let mut contract = new_contract();
+    testing_env!(context("alice.near").build());
+    contract.update_airdrop_user_data(&"x".repeat(MAX_AIRDROP_DATA_BYTES + 1));
+}
+
+#[test]
 #[should_panic(expected = "Cannot exceed 5 voting positions")]
 fn full_voter_cannot_add_new_address() {
     let mut contract = contract_with_near_buys();
     buy(&mut contract, "v.near", 10 * ONE_NEAR, None, None);
     testing_env!(context("v.near").build());
     for i in 0..6 {
-        contract.vote(U128(ONE_MPDAO), format!("a{}.near", i), "x".to_string());
+        contract.vote(U128(MIN_VOTE_POWER), format!("a{}.near", i), "x".to_string());
     }
 }
