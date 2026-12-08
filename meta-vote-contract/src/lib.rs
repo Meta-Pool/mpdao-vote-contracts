@@ -26,6 +26,8 @@ mod tests_buy_and_lock;
 #[cfg(test)]
 mod tests_extend;
 #[cfg(test)]
+mod tests_vote_views;
+#[cfg(test)]
 mod tests_rebalance;
 #[cfg(test)]
 mod tests_refresh;
