@@ -62,7 +62,7 @@ fn setup_delegation() -> (MetaVoteContract, u128) {
     add_voter(&mut contract, "bob.near");
     let voter_id = "alice.near".to_string();
     let mut alice = contract.internal_get_voter(&voter_id);
-    let amount = 40 * 10u128.pow(24);
+    let amount = MIN_VOTE_POWER;
     let delegate = "bob.near".to_string();
     let contract_address = delegated();
     contract.internal_create_voting_position(
@@ -139,4 +139,178 @@ fn delegator_cannot_force_undelegate() {
         "alice.near".to_string(),
         "bob.near".to_string(),
     )]);
+}
+
+// ---- vote freeze (lock_votes_in) must hold for partial decreases too ----
+
+const GRANTS: &str = "initiatives";
+const FROZEN_OBJ: &str = "grant #11 final";
+const OTHER_OBJ: &str = "grant #12 final";
+
+fn contract_with_frozen_vote(freeze_end_ms: u64) -> (MetaVoteContract, u128) {
+    let mut contract = new_contract();
+    let voter_id = "carol.near".to_string();
+    let mut voter = contract.internal_get_voter(&voter_id);
+    contract.internal_create_locking_position(&mut voter, 200 * ONE_MPDAO, 60);
+    contract.voters.insert(&voter_id, &voter);
+    let power = contract.internal_get_voter(&voter_id).available_voting_power;
+    testing_env!(context("carol.near").build());
+    contract.vote(U128(power / 2), GRANTS.to_string(), FROZEN_OBJ.to_string());
+    contract.vote(U128(power - power / 2), GRANTS.to_string(), OTHER_OBJ.to_string());
+    testing_env!(context("operator.near").build());
+    contract.set_lock_in_vote_filters(freeze_end_ms, 11, Some(GRANTS.to_string()));
+    (contract, power)
+}
+
+fn frozen_until() -> u64 {
+    T0 / 1_000_000 + 20 * 24 * 3600 * 1000
+}
+
+#[test]
+#[should_panic(expected = "you can not remove votes here until timestamp_ms")]
+fn unvote_is_blocked_by_the_freeze() {
+    let (mut contract, _) = contract_with_frozen_vote(frozen_until());
+    testing_env!(context("carol.near").build());
+    contract.unvote(GRANTS.to_string(), FROZEN_OBJ.to_string());
+}
+
+#[test]
+#[should_panic(expected = "you can not remove votes here until timestamp_ms")]
+fn partial_rebalance_decrease_is_blocked_by_the_freeze() {
+    let (mut contract, _) = contract_with_frozen_vote(frozen_until());
+    testing_env!(context("carol.near").build());
+    contract.rebalance(U128(1), GRANTS.to_string(), FROZEN_OBJ.to_string());
+}
+
+#[test]
+#[should_panic(expected = "you can not remove votes here until timestamp_ms")]
+fn rebalance_to_zero_is_blocked_by_the_freeze() {
+    let (mut contract, _) = contract_with_frozen_vote(frozen_until());
+    testing_env!(context("carol.near").build());
+    contract.rebalance(U128(0), GRANTS.to_string(), FROZEN_OBJ.to_string());
+}
+
+#[test]
+fn rebalance_decrease_on_another_object_is_not_affected_by_the_freeze() {
+    let (mut contract, power) = contract_with_frozen_vote(frozen_until());
+    testing_env!(context("carol.near").build());
+    contract.rebalance(U128(1), GRANTS.to_string(), OTHER_OBJ.to_string());
+    assert_eq!(
+        contract.internal_get_voter(&"carol.near".to_string()).available_voting_power,
+        power - power / 2 - 1
+    );
+}
+
+/// Legacy self-delegation plus a smaller app vote. Numbers are chosen so the stale
+/// reload used to shrink the app vote (and then the outer save put it back).
+fn setup_self_delegation() -> (MetaVoteContract, u128, u128, u128) {
+    let mut contract = new_contract();
+    let voter_id = "alice.near".to_string();
+    let mut alice = contract.internal_get_voter(&voter_id);
+    contract.internal_create_locking_position(&mut alice, 1_000 * ONE_MPDAO, 60);
+    let locked = alice.available_voting_power;
+    contract.voters.insert(&voter_id, &alice);
+
+    // Self-delegation first, while the whole lock is still free. It adds and spends
+    // the same power, so available stays at `locked`.
+    let self_vp = locked * 60 / 100;
+    let mut alice = contract.internal_get_voter(&voter_id);
+    let available_before = alice.available_voting_power;
+    let contract_address = delegated();
+    contract.internal_create_voting_position(
+        &voter_id,
+        &mut alice,
+        self_vp,
+        &contract_address,
+        &voter_id,
+    );
+    // Creating the delegation also reloads alice from storage and saves that copy.
+    // Put back the voter that holds the new vote, with available unchanged.
+    alice.available_voting_power = available_before;
+    contract.voters.insert(&voter_id, &alice);
+
+    let app_vp = locked / 2;
+    testing_env!(context("alice.near").build());
+    contract.vote(U128(app_vp), "app.near".to_string(), "prop".to_string());
+    (contract, locked, self_vp, app_vp)
+}
+
+#[test]
+fn unvoting_a_self_delegation_keeps_other_votes() {
+    let (mut contract, _, _, app_vp) = setup_self_delegation();
+    let available = contract
+        .internal_get_voter(&"alice.near".to_string())
+        .available_voting_power;
+    testing_env!(context_at("alice.near", T0 + 8 * DAY_NS).build());
+    contract.unvote(delegated(), "alice.near".to_string());
+
+    let alice = contract.internal_get_voter(&"alice.near".to_string());
+    assert_eq!(alice.sum_delegated_away_vp(), 0);
+    assert_eq!(alice.available_voting_power, available);
+    assert_eq!(
+        contract
+            .get_total_votes("app.near".to_string(), "prop".to_string())
+            .0,
+        app_vp
+    );
+    // the app vote is still removable; the stale clawback used to make this panic
+    contract.unvote("app.near".to_string(), "prop".to_string());
+    assert_eq!(
+        contract
+            .get_total_votes("app.near".to_string(), "prop".to_string())
+            .0,
+        0
+    );
+}
+
+#[test]
+fn reducing_a_self_delegation_does_not_free_voting_power() {
+    let (mut contract, _, self_vp, app_vp) = setup_self_delegation();
+    let available = contract
+        .internal_get_voter(&"alice.near".to_string())
+        .available_voting_power;
+    let kept = self_vp / 2;
+    testing_env!(context_at("alice.near", T0 + 8 * DAY_NS).build());
+    contract.rebalance(U128(kept), delegated(), "alice.near".to_string());
+
+    let alice = contract.internal_get_voter(&"alice.near".to_string());
+    assert_eq!(alice.sum_delegated_away_vp(), kept);
+    assert_eq!(alice.available_voting_power, available);
+    assert_eq!(
+        contract.internal_get_delegated_vp(&"alice.near".to_string()),
+        kept
+    );
+    assert_eq!(
+        contract
+            .get_total_votes("app.near".to_string(), "prop".to_string())
+            .0,
+        app_vp
+    );
+}
+
+#[test]
+fn rebalance_decrease_works_after_the_freeze_ends() {
+    let (mut contract, power) = contract_with_frozen_vote(frozen_until());
+    testing_env!(context_at("carol.near", (frozen_until() + 1) * 1_000_000).build());
+    contract.rebalance(U128(1), GRANTS.to_string(), FROZEN_OBJ.to_string());
+    assert_eq!(
+        contract.internal_get_voter(&"carol.near".to_string()).available_voting_power,
+        power / 2 - 1
+    );
+}
+
+/// Regression (bounty #84): hyphenated voter ids + attacker-chosen contract_address used to
+/// give two different (voter, address) pairs the same storage prefix.
+#[test]
+fn vote_map_prefix_does_not_collide_for_hyphenated_ids() {
+    let c = new_contract();
+    let _ = c;
+    let v1 = Voter::new(&"a-b.near".to_string());
+    let v2 = Voter::new(&"a.near".to_string());
+    // a-b + "c"  vs  a + "b-c" are the classic collision under "{voter}-{address}"
+    let m1 = v1.get_vote_position_for_address(&"a-b".to_string(), &"c".to_string());
+    let m2 = v2.get_vote_position_for_address(&"a".to_string(), &"b-c".to_string());
+    let mut m1 = m1;
+    m1.insert(&"obj".to_string(), &1u128);
+    assert!(m2.get(&"obj".to_string()).is_none());
 }

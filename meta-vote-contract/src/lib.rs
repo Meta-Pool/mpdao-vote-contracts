@@ -34,6 +34,12 @@ mod tests_unlock;
 #[cfg(test)]
 mod tests_realize;
 #[cfg(test)]
+mod tests_evm_delegate;
+#[cfg(test)]
+mod tests_claim_unlocked;
+#[cfg(test)]
+mod tests_sell_rollback;
+#[cfg(test)]
 mod tests_withdraw;
 mod locking_position;
 mod migrate;
@@ -230,6 +236,10 @@ impl MetaVoteContract {
             env::attached_deposit() == self.registration_cost,
             "Pay {} yoctos for the registration cost",
             self.registration_cost
+        );
+        require!(
+            encrypted_data.len() <= MAX_AIRDROP_DATA_BYTES,
+            format!("Airdrop data exceeds {} bytes.", MAX_AIRDROP_DATA_BYTES)
         );
         self.associated_user_data
             .insert(&env::predecessor_account_id().into(), encrypted_data);
@@ -639,6 +649,18 @@ impl MetaVoteContract {
         );
     }
 
+    /// A vote of `delegated` whose target is the voter. It adds and spends the same
+    /// voting power, so removing it does not change net capacity. The delegate record
+    /// is the voter already being edited; reloading it from storage would claw other
+    /// votes back on a stale copy and the later save would put those votes back.
+    fn is_self_delegation(
+        voter_id: &String,
+        contract_address: &ContractAddress,
+        votable_object_id: &VotableObjId,
+    ) -> bool {
+        contract_address == DELEGATED_CONTRACT_CODE && votable_object_id == voter_id
+    }
+
     fn internal_vote(
         &mut self,
         voter_id: &String,
@@ -679,14 +701,29 @@ impl MetaVoteContract {
         contract_address: &ContractAddress,
         votable_object_id: &VotableObjId,
     ) {
+        require!(
+            voting_power >= MIN_VOTE_POWER,
+            "Voting power must be at least 100 VP."
+        );
+        require!(
+            contract_address.len() <= MAX_VOTE_TARGET_BYTES,
+            format!("Vote target exceeds {} bytes.", MAX_VOTE_TARGET_BYTES)
+        );
+        require!(
+            votable_object_id.len() <= MAX_VOTE_TARGET_BYTES,
+            format!("Vote id exceeds {} bytes.", MAX_VOTE_TARGET_BYTES)
+        );
         assert!(
             voter.available_voting_power >= voting_power,
             "Not enough free voting power. You have {}, requested {}.",
             voter.available_voting_power,
             voting_power
         );
+        // The address limit applies only when this vote creates a new contract_address.
+        // Objects under an address the voter already uses are capped separately.
         assert!(
-            voter.vote_positions.len() <= self.max_voting_positions as u64,
+            voter.vote_positions.get(contract_address).is_some()
+                || voter.vote_positions.len() < self.max_voting_positions as u64,
             "Cannot exceed {} voting positions.",
             self.max_voting_positions
         );
@@ -694,6 +731,15 @@ impl MetaVoteContract {
         let mut votes_for_address =
             voter.get_vote_position_for_address(&voter_id, &contract_address);
         let mut votes = votes_for_address.get(&votable_object_id).unwrap_or(0_u128);
+        if votes_for_address.get(votable_object_id).is_none() {
+            require!(
+                votes_for_address.len() < MAX_VOTE_OBJECTS_PER_ADDRESS,
+                format!(
+                    "Cannot exceed {} votes for one address.",
+                    MAX_VOTE_OBJECTS_PER_ADDRESS
+                )
+            );
+        }
 
         voter.available_voting_power -= voting_power;
         votes += voting_power;
@@ -778,6 +824,8 @@ impl MetaVoteContract {
             }
         } else {
             // Decrease votes.
+            // Same freeze as unvote: a partial decrease must not bypass it.
+            self.assert_votes_not_frozen(&contract_address, &votable_object_id);
             // Reducing a delegation must wait 7 days since the last refresh, like unvote.
             // The timestamp is NOT refreshed here: removing votes must not restart the clock.
             if contract_address == DELEGATED_CONTRACT_CODE {
@@ -788,7 +836,11 @@ impl MetaVoteContract {
                 );
             }
             let remove_votes = votes - voting_power;
-            voter.available_voting_power += remove_votes;
+            // Self-delegation does not free voting power: the same amount leaves
+            // the used votes and the received delegation.
+            if !Self::is_self_delegation(&voter_id, &contract_address, &votable_object_id) {
+                voter.available_voting_power += remove_votes;
+            }
             votes -= remove_votes;
 
             // Update timestamp for modified vote (not for delegations, see above)
@@ -810,7 +862,9 @@ impl MetaVoteContract {
                 &votable_object_id,
             );
 
-            if contract_address == DELEGATED_CONTRACT_CODE {
+            if contract_address == DELEGATED_CONTRACT_CODE
+                && !Self::is_self_delegation(&voter_id, &contract_address, &votable_object_id)
+            {
                 // remove delegated vp
                 self.internal_remove_delegated_voting_power(&votable_object_id, remove_votes);
             }
@@ -836,7 +890,11 @@ impl MetaVoteContract {
             .get(&votable_object_id)
             .expect("Cannot unvote a Votable Object without votes.");
 
-        voter.available_voting_power += user_vote_for_object; // available voting power
+        // Self-delegation is a wash, so removing it must not credit available power
+        // and must not reload this same voter from storage.
+        if !Self::is_self_delegation(voter_id, contract_address, votable_object_id) {
+            voter.available_voting_power += user_vote_for_object;
+        }
         user_votes_for_app.remove(&votable_object_id);
 
         if user_votes_for_app.is_empty() {
@@ -859,7 +917,9 @@ impl MetaVoteContract {
             &votable_object_id,
         );
 
-        if contract_address == DELEGATED_CONTRACT_CODE {
+        if contract_address == DELEGATED_CONTRACT_CODE
+            && !Self::is_self_delegation(voter_id, contract_address, votable_object_id)
+        {
             // Claw back excess votes the delegate may have already cast with this VP.
             self.internal_remove_delegated_voting_power(votable_object_id, user_vote_for_object);
         }
@@ -920,20 +980,14 @@ impl MetaVoteContract {
         );
     }
 
-    fn internal_unvote(
-        &mut self,
-        voter_id: &String,
+    /// Votes can be frozen by the operator (for example last 48hs of grants voting up to 20 days
+    /// after). While the freeze is armed for (address, numeric id) NO path may reduce a matching
+    /// vote: neither a full removal (`unvote`) nor a partial decrease (`rebalance`).
+    pub(crate) fn assert_votes_not_frozen(
+        &self,
         contract_address: &ContractAddress,
         votable_object_id: &VotableObjId,
-        bypass_delegation_restriction: bool,
     ) {
-        // verify if unvoting delegated vote: must wait at least 7 days since last refresh
-        // (unless bypassing the restriction, e.g., for operator cleanup of stale votes)
-        if contract_address == DELEGATED_CONTRACT_CODE && !bypass_delegation_restriction {
-            self.assert_delegation_decrease_allowed(voter_id, contract_address, votable_object_id);
-        }
-
-        // verify if the votes are locked (for example last 48hs of grants voting up to 20 days after)
         if let Some(lock_votes_in_address) = &self.lock_votes_in_address {
             if self.lock_votes_in_end_timestamp_ms > env::block_timestamp_ms()
                 && lock_votes_in_address == contract_address
@@ -947,6 +1001,22 @@ impl MetaVoteContract {
                 }
             }
         }
+    }
+
+    fn internal_unvote(
+        &mut self,
+        voter_id: &String,
+        contract_address: &ContractAddress,
+        votable_object_id: &VotableObjId,
+        bypass_delegation_restriction: bool,
+    ) {
+        // verify if unvoting delegated vote: must wait at least 7 days since last refresh
+        // (unless bypassing the restriction, e.g., for operator cleanup of stale votes)
+        if contract_address == DELEGATED_CONTRACT_CODE && !bypass_delegation_restriction {
+            self.assert_delegation_decrease_allowed(voter_id, contract_address, votable_object_id);
+        }
+
+        self.assert_votes_not_frozen(contract_address, votable_object_id);
 
         let mut voter = self.internal_get_voter_or_panic(&voter_id);
         self.internal_remove_voting_position(
@@ -1151,20 +1221,6 @@ impl MetaVoteContract {
 
         // save voter
         self.voters.insert(&voter_id, &voter);
-    }
-
-    /// Operator repair tool for `total_voting_power`, which is a hand-maintained counter.
-    /// Step 1 (off-chain): sum the result of `get_locked_voting_power_page` over all pages.
-    /// Step 2: call this with the sum. Needed once after deploying the unlock guard, because
-    /// repeated unlock calls may already have drained the counter on mainnet.
-    pub fn operator_set_total_voting_power(&mut self, new_total_voting_power: U128String) {
-        self.assert_operator();
-        log!(
-            "TOTAL-VOTING-POWER: operator changed it from {} to {}",
-            self.total_voting_power,
-            new_total_voting_power.0
-        );
-        self.total_voting_power = new_total_voting_power.0;
     }
 
     // bot-managed. Users might get delegated-vp, but also delegated-vp can be removed
