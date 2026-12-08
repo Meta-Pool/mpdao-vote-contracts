@@ -305,40 +305,67 @@ impl MetaVoteContract {
 
     // votes by app (contract)
     // returns [[votable_bj_id, vote_amount],[votable_bj_id, vote_amount]...]
-    pub fn get_votes_by_app(&self, app_or_contract_address: String) -> Vec<(String, U128String)> {
-        let objects = self
-            .votes
-            .get(&app_or_contract_address)
-            .unwrap_or(UnorderedMap::new(StorageKey::Votes));
-
-        let mut results = Vec::new();
-        for (id, voting_power) in objects.iter() {
-            results.push((id, voting_power.into()))
-        }
-        results
+    //
+    // The list under one address is shared by all voters and has no upper bound, so reading all of
+    // it in one call can run out of gas. Pass `from_index` and `limit` to read it in pages, until a
+    // page returns fewer than `limit` entries. Read all the pages at the same block: removing a
+    // vote moves the last entry into its place. Without the two arguments the whole list is returned.
+    pub fn get_votes_by_app(
+        &self,
+        app_or_contract_address: String,
+        from_index: Option<u32>,
+        limit: Option<u32>,
+    ) -> Vec<(String, U128String)> {
+        self.internal_get_votes_page(&app_or_contract_address, from_index, limit)
+            .into_iter()
+            .map(|(id, voting_power)| (id, voting_power.into()))
+            .collect()
     }
 
     // votes by app (deprecated, use get_votes_by_app)
+    // Pages like get_votes_by_app. Results are sorted inside each page only.
     pub fn get_votes_by_contract(
         &self,
         contract_address: ContractAddress,
+        from_index: Option<u32>,
+        limit: Option<u32>,
     ) -> Vec<VotableObjectJSON> {
-        let objects = self
-            .votes
-            .get(&contract_address)
-            .unwrap_or(UnorderedMap::new(StorageKey::Votes));
-
-        let mut results: Vec<VotableObjectJSON> = Vec::new();
-        for (id, applied_voting_power) in objects.iter() {
-            results.push(VotableObjectJSON {
+        let mut results: Vec<VotableObjectJSON> = self
+            .internal_get_votes_page(&contract_address, from_index, limit)
+            .into_iter()
+            .map(|(id, applied_voting_power)| VotableObjectJSON {
                 votable_contract: contract_address.to_string(),
                 id,
                 current_votes: applied_voting_power.into(),
                 vote_timestamp: 0, // no specific user, send zero
             })
-        }
+            .collect();
         results.sort_by_key(|v| v.current_votes.0);
         results
+    }
+
+    // Reads by position, so the cost of a page does not grow with `from_index`
+    // (`iter().skip()` would still read every skipped entry from storage).
+    fn internal_get_votes_page(
+        &self,
+        contract_address: &ContractAddress,
+        from_index: Option<u32>,
+        limit: Option<u32>,
+    ) -> Vec<(VotableObjId, u128)> {
+        let objects = match self.votes.get(contract_address) {
+            Some(objects) => objects,
+            None => return Vec::new(),
+        };
+        let keys = objects.keys_as_vector();
+        let values = objects.values_as_vector();
+        let start = u64::from(from_index.unwrap_or(0));
+        let end = match limit {
+            Some(limit) => std::cmp::min(start + u64::from(limit), keys.len()),
+            None => keys.len(),
+        };
+        (start..end)
+            .map(|index| (keys.get(index).unwrap(), values.get(index).unwrap()))
+            .collect()
     }
     // given a voter, total votes per app + object_id
     pub fn get_votes_by_voter(&self, voter_id: VoterId) -> Vec<VotableObjectJSON> {
