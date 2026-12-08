@@ -374,24 +374,29 @@ impl MetaVoteContract {
         }
     }
 
-    /// `amount` is the exact amount sent by transfer_received_tokens. The counter is only
-    /// reduced when the transfer succeeded, and only by that amount, so tokens that were
-    /// credited by a new buy while the transfer was in flight are not lost either.
+    /// `amount` is the exact amount `transfer_received_tokens` already took out of
+    /// `amount_received` when it started the transfer. On success there is nothing left to
+    /// do. On failure the amount is given back, so the tokens can be swept again.
+    /// The counter is debited up front (not in this callback) because it is also the sell
+    /// reserve: a sell landing while the sweep is in flight must not be quoted, or paid,
+    /// against tokens that are already leaving. Credits and sells that land in flight are
+    /// preserved either way.
     #[private]
     pub fn resolve_transfer_received_tokens(&mut self, token_address: &AccountId, amount: U128) {
         match env::promise_result(0) {
-            PromiseResult::Successful(_) => {
+            PromiseResult::Successful(_) => {}
+            _ => {
                 let mut token_info = self
                     .token_info
                     .get(&token_address)
                     .expect("Token not found");
-                token_info.amount_received = token_info.amount_received.saturating_sub(amount.0);
+                token_info.amount_received = token_info
+                    .amount_received
+                    .checked_add(amount.0)
+                    .expect("amount_received overflow");
                 self.token_info.insert(&token_address, &token_info);
-            }
-            _ => {
-                // the ft_transfer failed: keep amount_received so the tokens can be sent again
                 log!(
-                    "FAILED: transfer of {} {} to the owner failed, amount_received kept",
+                    "FAILED: transfer of {} {} to the owner failed, amount_received restored",
                     amount.0,
                     token_address
                 );
@@ -410,21 +415,24 @@ impl MetaVoteContract {
             token_info.amount_received >= 1000,
             "Not enough received tokens to transfer"
         );
+        // Debit the counter now (restored by the callback if the transfer fails), so the
+        // sell reserve can not be spent twice while the sweep is in flight.
+        let mut token_info = token_info;
+        let amount = token_info.amount_received;
+        token_info.amount_received = 0;
+        self.token_info.insert(&token_address, &token_info);
         ext_ft_core::ext(token_address.clone())
             .with_static_gas(GAS_FOR_FT_TRANSFER)
             .with_attached_deposit(1)
             .ft_transfer(
                 self.owner_id.clone(),
-                token_info.amount_received.into(),
+                amount.into(),
                 Some("Transfer received tokens".to_string()),
             )
             .then(
                 Self::ext(env::current_account_id())
                     .with_static_gas(GAS_FOR_RESOLVE_TRANSFER)
-                    .resolve_transfer_received_tokens(
-                        token_address,
-                        token_info.amount_received.into(),
-                    ),
+                    .resolve_transfer_received_tokens(token_address, amount.into()),
             )
     }
 }
