@@ -88,6 +88,7 @@ impl MetaVoteContract {
     /// token is disabled by default
     #[payable]
     pub fn set_token_info(&mut self, token_address: &AccountId, token_decimals: u8) {
+        assert_one_yocto();
         self.assert_only_owner();
         // sanity check token_decimals >= 3
         require!(
@@ -119,6 +120,7 @@ impl MetaVoteContract {
     /// enable/disable a token that can be used to buy mpDAO
     #[payable]
     pub fn enable_token(&mut self, token_address: &AccountId, enabled: bool) {
+        assert_one_yocto();
         self.assert_only_owner();
         if let Some(mut token_info) = self.token_info.get(token_address) {
             token_info.enabled = enabled;
@@ -268,6 +270,8 @@ impl MetaVoteContract {
         // compute how much mpDAO to give for token_and_amount
         let mpdao_amount = token_info.compute_mpdao_amount(token_and_amount.amount, &price);
         require!(mpdao_amount > 0, "mpDAO amount to buy is zero");
+        // same minimum as the direct mpDAO deposit path
+        self.assert_min_deposit_amount(mpdao_amount);
         // enough mpDAO to sell?
         require!(
             self.mpdao_avail_to_sell >= mpdao_amount,
@@ -303,6 +307,7 @@ impl MetaVoteContract {
     ) {
         // lock for sender or others
         let voter_id = options.beneficiary.clone().unwrap_or(sender_id.to_string());
+        self.assert_min_gift_lock(sender_id.as_str(), &voter_id, mpdao_amount);
         let mut voter = self.internal_get_voter(&voter_id);
         self.deposit_locking_position(mpdao_amount, options.days, &voter_id, &mut voter);
 
@@ -318,6 +323,12 @@ impl MetaVoteContract {
             options.contract_address.clone(),
             options.votable_object_id.clone(),
         ) {
+            // Voting spends the voter's voting power and fills the voter's vote slots,
+            // so only the voter itself can vote. Locking for others is allowed, voting for others is not.
+            require!(
+                voter_id == sender_id.to_string(),
+                "Cannot vote on behalf of another account. Do not combine beneficiary with vote options."
+            );
             let voting_power = utils::calculate_voting_power(mpdao_amount, options.days);
             self.internal_vote(
                 &voter_id,
@@ -328,9 +339,16 @@ impl MetaVoteContract {
         }
     }
 
+    /// Cap on mpDAO the buy path may lock. The owner or the operator sets it.
+    /// The contract does not check this number against the token balance.
     #[payable]
     pub fn update_mpdao_avail_to_sell(&mut self, mpdao_avail_to_sell: U128String) {
-        self.assert_only_owner();
+        assert_one_yocto();
+        let caller = env::predecessor_account_id();
+        require!(
+            caller == self.owner_id || caller == self.operator_id,
+            "Only the owner or the operator can call this function."
+        );
         self.mpdao_avail_to_sell = mpdao_avail_to_sell.0;
     }
 
@@ -356,24 +374,29 @@ impl MetaVoteContract {
         }
     }
 
-    /// `amount` is the exact amount sent by transfer_received_tokens. The counter is only
-    /// reduced when the transfer succeeded, and only by that amount, so tokens that were
-    /// credited by a new buy while the transfer was in flight are not lost either.
+    /// `amount` is the exact amount `transfer_received_tokens` already took out of
+    /// `amount_received` when it started the transfer. On success there is nothing left to
+    /// do. On failure the amount is given back, so the tokens can be swept again.
+    /// The counter is debited up front (not in this callback) because it is also the sell
+    /// reserve: a sell landing while the sweep is in flight must not be quoted, or paid,
+    /// against tokens that are already leaving. Credits and sells that land in flight are
+    /// preserved either way.
     #[private]
     pub fn resolve_transfer_received_tokens(&mut self, token_address: &AccountId, amount: U128) {
         match env::promise_result(0) {
-            PromiseResult::Successful(_) => {
+            PromiseResult::Successful(_) => {}
+            _ => {
                 let mut token_info = self
                     .token_info
                     .get(&token_address)
                     .expect("Token not found");
-                token_info.amount_received = token_info.amount_received.saturating_sub(amount.0);
+                token_info.amount_received = token_info
+                    .amount_received
+                    .checked_add(amount.0)
+                    .expect("amount_received overflow");
                 self.token_info.insert(&token_address, &token_info);
-            }
-            _ => {
-                // the ft_transfer failed: keep amount_received so the tokens can be sent again
                 log!(
-                    "FAILED: transfer of {} {} to the owner failed, amount_received kept",
+                    "FAILED: transfer of {} {} to the owner failed, amount_received restored",
                     amount.0,
                     token_address
                 );
@@ -392,21 +415,24 @@ impl MetaVoteContract {
             token_info.amount_received >= 1000,
             "Not enough received tokens to transfer"
         );
+        // Debit the counter now (restored by the callback if the transfer fails), so the
+        // sell reserve can not be spent twice while the sweep is in flight.
+        let mut token_info = token_info;
+        let amount = token_info.amount_received;
+        token_info.amount_received = 0;
+        self.token_info.insert(&token_address, &token_info);
         ext_ft_core::ext(token_address.clone())
             .with_static_gas(GAS_FOR_FT_TRANSFER)
             .with_attached_deposit(1)
             .ft_transfer(
                 self.owner_id.clone(),
-                token_info.amount_received.into(),
+                amount.into(),
                 Some("Transfer received tokens".to_string()),
             )
             .then(
                 Self::ext(env::current_account_id())
                     .with_static_gas(GAS_FOR_RESOLVE_TRANSFER)
-                    .resolve_transfer_received_tokens(
-                        token_address,
-                        token_info.amount_received.into(),
-                    ),
+                    .resolve_transfer_received_tokens(token_address, amount.into()),
             )
     }
 }

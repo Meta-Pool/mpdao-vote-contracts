@@ -54,7 +54,7 @@ fn voter_with_validator_vote(contract: &mut MetaVoteContract, id: &str) {
     add_voter(contract, id);
     testing_env!(context(id).build());
     contract.vote(
-        U128(10u128.pow(24)),
+        U128(MIN_VOTE_POWER),
         "metastaking.app".to_string(),
         "validator.near".to_string(),
     );

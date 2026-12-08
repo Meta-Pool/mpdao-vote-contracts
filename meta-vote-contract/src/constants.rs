@@ -2,7 +2,21 @@ use near_sdk::borsh::{self, BorshDeserialize, BorshSerialize};
 use near_sdk::{AccountId, BorshStorageKey, CryptoHash, Gas};
 
 pub const ONE_MPDAO: u128 = 1_000_000; // MPDAO has 6 decimals
+/// `contract_address` and `votable_object_id` on a vote. Real targets are account
+/// ids, app names, and proposal ids. A longer string only adds storage.
+pub const MAX_VOTE_TARGET_BYTES: usize = 128;
+/// Distinct votable ids stored under one contract address. The number of
+/// addresses stays `max_voting_positions`.
+pub const MAX_VOTE_OBJECTS_PER_ADDRESS: u64 = 256;
+/// `update_airdrop_user_data` charges a fixed fee, so the payload has to be bounded.
+pub const MAX_AIRDROP_DATA_BYTES: usize = 4_096;
+/// A lock paid by someone other than the recipient. 1,000 whole mpDAO.
+pub const MIN_GIFT_LOCK: u128 = 1_000 * ONE_MPDAO;
 pub const E18: u128 = 1_000_000_000_000_000_000; // to convert 6 decimals to 24 decimals
+/// One displayed VP. Voting power has 24 decimals; 1 mpDAO locked for 60 days is 1 VP.
+pub const ONE_VP: u128 = ONE_MPDAO * E18;
+/// A vote() must allocate at least this much. Smaller changes still go through rebalance.
+pub const MIN_VOTE_POWER: u128 = 100 * ONE_VP;
 pub const TGAS: u64 = 1_000_000_000_000;
 
 pub fn near_as_account_id() -> AccountId {

@@ -73,7 +73,7 @@ fn realize_requires_a_delegate() {
 #[test]
 fn realize_moves_locks_and_votes_once() {
     let mut contract = new_contract();
-    mirror(&mut contract, ONE_MPDAO);
+    mirror(&mut contract, 200 * ONE_MPDAO);
     let pseudo_id = pseudo();
     let info = contract.get_voter_info(&pseudo_id);
     let vp = u128::from(info.voting_power);
@@ -94,7 +94,7 @@ fn realize_moves_locks_and_votes_once() {
     let alice = contract.get_voter_info(&"alice.near".to_string());
     assert_eq!(alice.locking_positions.len(), 1);
     assert_eq!(alice.locking_positions[0].locking_period, 30);
-    assert_eq!(alice.locking_positions[0].amount.0, ONE_MPDAO);
+    assert_eq!(alice.locking_positions[0].amount.0, 200 * ONE_MPDAO);
     assert_eq!(alice.vote_positions.len(), 1);
     assert_eq!(alice.vote_positions[0].voting_power.0, vp);
 
@@ -103,7 +103,7 @@ fn realize_moves_locks_and_votes_once() {
     let still_clear = contract.get_voter_info(&pseudo_id);
     assert!(still_clear.locking_positions.is_empty());
     let alice_again = contract.get_voter_info(&"alice.near".to_string());
-    assert_eq!(alice_again.locking_positions[0].amount.0, ONE_MPDAO);
+    assert_eq!(alice_again.locking_positions[0].amount.0, 200 * ONE_MPDAO);
 }
 
 #[test]
