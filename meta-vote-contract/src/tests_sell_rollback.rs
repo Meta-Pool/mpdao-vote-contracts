@@ -87,22 +87,47 @@ fn fill_all_locking_slots(contract: &mut MetaVoteContract) {
 }
 
 #[test]
-fn failed_sale_of_locked_position_is_restored_even_if_slots_are_full() {
+fn failed_sale_of_locked_position_credits_balance_instead_of_a_new_slot_when_full() {
+    // Before the fix this pushed a 6th slot unconditionally; an attacker who kept forcing
+    // failed sales (e.g. by never registering for USDT storage) could grow this voter's
+    // locking_positions without bound. Now a slot is never added past max_locking_positions:
+    // the mpDAO still comes back (never orphaned), as the voter's liquid, withdrawable balance.
     let mut contract = new_contract();
     fill_all_locking_slots(&mut contract);
+    let balance_before = contract.internal_get_voter(&"alice.near".to_string()).balance;
     failed_sale_callback(&mut contract, 200, 0, 0);
     let positions = contract.get_all_locking_positions("alice.near".to_string());
-    assert_eq!(positions.len(), 6);
-    assert!(positions.iter().any(|p| p.amount.0 == 10 * ONE_MPDAO && p.locking_period == 200));
+    assert_eq!(positions.len(), 5);
+    assert_eq!(
+        contract.internal_get_voter(&"alice.near".to_string()).balance,
+        balance_before + 10 * ONE_MPDAO
+    );
 }
 
 #[test]
-fn failed_sale_of_unlocking_position_is_restored_even_if_slots_are_full() {
+fn failed_sale_of_unlocking_position_credits_balance_instead_of_a_new_slot_when_full() {
     let mut contract = new_contract();
     fill_all_locking_slots(&mut contract);
+    let balance_before = contract.internal_get_voter(&"alice.near".to_string()).balance;
     failed_sale_callback(&mut contract, 200, T0 / 1_000_000, 1);
     let positions = contract.get_all_locking_positions("alice.near".to_string());
-    assert_eq!(positions.len(), 6);
+    assert_eq!(positions.len(), 5);
+    assert_eq!(
+        contract.internal_get_voter(&"alice.near".to_string()).balance,
+        balance_before + 10 * ONE_MPDAO
+    );
+}
+
+#[test]
+fn failed_sale_of_locked_position_still_fills_a_free_slot() {
+    // Below the cap, a brand-new locking_days still gets its own slot, same as before the fix.
+    let mut contract = new_contract();
+    testing_env!(context("mpdao.near").build());
+    contract.ft_on_transfer(acct("gifter.near"), U128(MIN_GIFT_LOCK), "[\"alice.near\",30]".to_string());
+    failed_sale_callback(&mut contract, 200, 0, 0);
+    let positions = contract.get_all_locking_positions("alice.near".to_string());
+    assert_eq!(positions.len(), 2);
+    assert!(positions.iter().any(|p| p.amount.0 == 10 * ONE_MPDAO && p.locking_period == 200));
 }
 
 #[test]
