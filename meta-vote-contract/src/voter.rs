@@ -128,11 +128,16 @@ impl Voter {
         voter_id: &VoterId,
         contract_address: &ContractAddress,
     ) -> UnorderedMap<VotableObjId, u128> {
-        let id = format!("{}-{}", voter_id.to_string(), contract_address.as_str());
+        // NEAR account ids (voter_id) can themselves contain '-', so a plain
+        // `format!("{}-{}", voter_id, contract_address)` is ambiguous: two different
+        // (voter_id, contract_address) pairs can join to the identical string when the '-'
+        // lands inside contract_address instead of between the two fields, colliding on the
+        // same storage prefix for their (unrelated) vote-position maps. Hash each field
+        // separately first -- see generate_composite_hash_id.
         self.vote_positions
             .get(&contract_address)
             .unwrap_or(UnorderedMap::new(StorageKey::VoterVotes {
-                hash_id: generate_hash_id(&id),
+                hash_id: generate_composite_hash_id(&voter_id.to_string(), &contract_address.to_string()),
             }))
     }
 

@@ -32,6 +32,23 @@ pub fn generate_hash_id(id: &String) -> CryptoHash {
     env::keccak256_array(id.as_bytes())
 }
 
+/// Combine two strings into one storage-key hash without the field-boundary ambiguity a
+/// delimiter-joined string (e.g. `format!("{}-{}", a, b)`) has: NEAR account ids may
+/// themselves contain the same delimiter, so two different (a, b) pairs can serialize to the
+/// identical joined string when the delimiter lands inside one of the fields instead of
+/// between them -- e.g. ("bob-my", "dao-v2") and ("bob", "my-dao-v2") both join to
+/// "bob-my-dao-v2". Hashing each field to a fixed 32-byte digest first, before combining,
+/// removes that ambiguity: the combined bytes can only be produced by the exact (a, b) pair
+/// that produced those two digests.
+pub fn generate_composite_hash_id(a: &String, b: &String) -> CryptoHash {
+    let hash_a = env::keccak256_array(a.as_bytes());
+    let hash_b = env::keccak256_array(b.as_bytes());
+    let mut combined = Vec::with_capacity(64);
+    combined.extend_from_slice(&hash_a);
+    combined.extend_from_slice(&hash_b);
+    env::keccak256_array(&combined)
+}
+
 pub fn pseudo_near_address(external_address: &String) -> String {
     format!("{}.evmp.near", external_address)
 }

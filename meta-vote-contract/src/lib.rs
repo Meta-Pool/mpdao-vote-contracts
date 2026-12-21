@@ -41,6 +41,8 @@ mod tests_claim_unlocked;
 mod tests_sell_rollback;
 #[cfg(test)]
 mod tests_withdraw;
+#[cfg(test)]
+mod tests_voter_votes_key_collision;
 mod locking_position;
 mod migrate;
 mod realize_mirror;
