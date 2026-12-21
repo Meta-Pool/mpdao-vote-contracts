@@ -343,9 +343,14 @@ impl MpipContract {
         proposal_vote.to_json()
     }
 
+    // Takes `&self`, so NEAR always dispatches this as a view call, which has no real
+    // signer: predecessor_account_id() reads back as the contract's own account. The
+    // assert_only_operator() check that used to be here compares predecessor_account_id()
+    // against the operator/admin, which that can never equal -- so every call, including
+    // the operator's own, panicked. This is a plain read of already-public proposal data,
+    // same as the sibling getters below (get_proposal_votes, get_proposal_vote_succeeded,
+    // get_proposal_state), so it is left ungated like them instead.
     pub fn get_quorum_reached(&self, mpip_id: MpipId) -> bool {
-        self.assert_only_operator();
-
         self.internal_is_quorum_reached(mpip_id)
     }
 
