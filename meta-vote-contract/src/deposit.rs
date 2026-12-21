@@ -117,6 +117,25 @@ impl MetaVoteContract {
     ) {
         // bpu=basis points unlocked. How much is unlocked vs locked
         assert!(distribute_info.bpu <= 10000);
+        require!(
+            distribute_info.data.len() <= MAX_FOR_CLAIMS_ENTRIES,
+            format!(
+                "Cannot distribute to more than {} accounts in one transfer.",
+                MAX_FOR_CLAIMS_ENTRIES
+            )
+        );
+        // Each key becomes a claimable_mpdao/claimable_stnear/claimable_unlocked_mpdao map
+        // entry, storage-billed to this contract, not to the caller (ft_on_transfer takes no
+        // attached deposit). An unvalidated String key could be made arbitrarily long, and
+        // could never be claimed anyway (claiming reads the map by env::predecessor_account_id()).
+        // Requiring a real AccountId bounds every key to a NEAR account id's own length limit
+        // and rejects a claim that could never be redeemed.
+        for item in &distribute_info.data {
+            require!(
+                item.0.parse::<AccountId>().is_ok(),
+                format!("'{}' is not a valid NEAR account id.", item.0)
+            );
+        }
         let mut total_distributed = 0_u128;
         let token_address = env::predecessor_account_id();
 
