@@ -781,16 +781,23 @@ impl MetaVoteContract {
             position.amount += mpdao_amount;
             position.voting_power += voting_power;
             voter.locking_positions.replace(index, &position);
-        } else {
-            // No max_locking_positions check here: this is a rollback of a position the
-            // seller already owned. Anyone can fill the seller's slots by gifting locks,
-            // and a panic would leave the mpDAO orphaned (position removed, sale failed).
+        } else if (voter.locking_positions.len() as u8) < self.max_locking_positions {
+            // A rollback of a position the seller already owned must never panic on the slot
+            // limit: anyone can fill the seller's slots by gifting locks, and a panic here
+            // would leave the mpDAO orphaned (position removed, sale failed). But pushing an
+            // uncapped new slot regardless lets the same griefer force unlimited failed
+            // sales to grow this vector without bound (see restore_locked_position). When
+            // there is truly no room, the mpDAO still was not locked for a fixed term here
+            // (it was already unbonding, so no voting power to restore either): credit it to
+            // the voter's liquid, withdrawable balance instead of a new slot.
             voter.locking_positions.push(&LockingPosition::new(
                 mpdao_amount,
                 locking_days,
                 voting_power,
                 Some(unlocking_started_at),
             ));
+        } else {
+            voter.balance += mpdao_amount;
         }
         self.voters.insert(voter_id, voter);
     }
@@ -806,7 +813,7 @@ impl MetaVoteContract {
     ) {
         match voter.find_locked_position(locking_days) {
             Some(index) => self.increase_locking_position(voter, index, mpdao_amount, locking_days),
-            None => {
+            None if (voter.locking_positions.len() as u8) < self.max_locking_positions => {
                 let voting_power = utils::calculate_voting_power(mpdao_amount, locking_days);
                 voter.locking_positions.push(&LockingPosition::new(
                     mpdao_amount,
@@ -816,6 +823,14 @@ impl MetaVoteContract {
                 ));
                 voter.available_voting_power += voting_power;
                 self.total_voting_power += voting_power;
+            }
+            None => {
+                // No room for a new slot, and nothing of this locking_days to merge into.
+                // A panic here would orphan the mpDAO (the position was already removed, the
+                // sale already failed), so credit it to the voter's liquid, withdrawable
+                // balance instead of pushing an uncapped new slot (see restore_unlocking_position
+                // for the matching case on an already-unbonding position).
+                voter.balance += mpdao_amount;
             }
         }
         self.voters.insert(voter_id, voter);
