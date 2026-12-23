@@ -129,10 +129,13 @@ impl MetaVoteContract {
         // attached deposit). An unvalidated String key could be made arbitrarily long, and
         // could never be claimed anyway (claiming reads the map by env::predecessor_account_id()).
         // Requiring a real AccountId bounds every key to a NEAR account id's own length limit
-        // and rejects a claim that could never be redeemed.
+        // and rejects a claim that could never be redeemed. The one exception is a mirrored
+        // Ethereum holder, `{eth address}.evmp.near`: its confirmed delegate claims for it
+        // (delegated_claim_*), and a checksummed address has uppercase letters, which are not
+        // valid in an AccountId.
         for item in &distribute_info.data {
             require!(
-                item.0.parse::<AccountId>().is_ok(),
+                item.0.parse::<AccountId>().is_ok() || utils::is_pseudo_near_address(&item.0),
                 format!("'{}' is not a valid NEAR account id.", item.0)
             );
         }

@@ -92,3 +92,26 @@ fn a_normal_for_claims_batch_to_real_accounts_still_works() {
         2 * E20
     );
 }
+
+/// Mirrored Ethereum holders are paid under `{eth address}.evmp.near`, and a checksummed
+/// address has uppercase letters. One of them in a batch must not reject the whole transfer.
+#[test]
+fn a_batch_with_a_checksummed_evm_pseudo_account_is_accepted() {
+    let mut contract = new_contract();
+    testing_env!(context("stnear.near").build());
+    let plain = "f1552d1d7CD279A7B766F431c5FaC49A2fb6e361.evmp.near".to_string();
+    let prefixed = "0x0B438De1DCa9FBa6D14F17c1F0969ECc73C8186F.evmp.near".to_string();
+    let msg = format!(
+        "for-claims:{{\"bpu\":10000,\"data\":[[\"alice.near\",1],[\"{plain}\",2],[\"{prefixed}\",3]]}}"
+    );
+    contract.ft_on_transfer(acct("dao.near"), U128(6 * E20), msg);
+    assert_eq!(contract.get_claimable_stnear(&plain).0, 2 * E20);
+    assert_eq!(contract.get_claimable_stnear(&prefixed).0, 3 * E20);
+}
+
+#[test]
+fn only_a_40_digit_hex_address_counts_as_a_pseudo_account() {
+    assert!(!utils::is_pseudo_near_address("Alice.evmp.near"));
+    assert!(!utils::is_pseudo_near_address(&format!("{}.evmp.near", "A".repeat(2_000))));
+    assert!(!utils::is_pseudo_near_address(&format!("{}.near", "A".repeat(40))));
+}
