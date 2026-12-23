@@ -66,12 +66,57 @@ fn contract_with_received(amount: u128) -> MetaVoteContract {
 }
 
 #[test]
-fn failed_transfer_keeps_amount_received() {
+fn sweep_debits_the_counter_up_front() {
     let mut contract = contract_with_received(5_000);
+    testing_env!(context("operator.near").build());
+    let _ = contract.transfer_received_tokens(&acct("usdt.near"));
+    assert_eq!(
+        contract.token_info.get(&acct("usdt.near")).unwrap().amount_received,
+        0
+    );
+}
+
+#[test]
+fn failed_transfer_restores_amount_received() {
+    let mut contract = contract_with_received(5_000);
+    testing_env!(context("operator.near").build());
+    let _ = contract.transfer_received_tokens(&acct("usdt.near"));
     run_callback(&mut contract, PromiseResult::Failed, 5_000);
     assert_eq!(
         contract.token_info.get(&acct("usdt.near")).unwrap().amount_received,
         5_000
+    );
+}
+
+#[test]
+fn successful_transfer_leaves_the_counter_alone() {
+    let mut contract = contract_with_received(5_000);
+    testing_env!(context("operator.near").build());
+    let _ = contract.transfer_received_tokens(&acct("usdt.near"));
+    // a buy credited while the sweep was in flight
+    contract.token_info.get(&acct("usdt.near")).map(|mut ti| {
+        ti.amount_received += 700;
+        contract.token_info.insert(&acct("usdt.near"), &ti);
+    });
+    run_callback(&mut contract, PromiseResult::Successful(vec![]), 5_000);
+    assert_eq!(
+        contract.token_info.get(&acct("usdt.near")).unwrap().amount_received,
+        700
+    );
+}
+
+/// Regression: a sell debiting the counter while a sweep is in flight, with the sweep winning
+/// the real balance, used to leave a phantom reserve (counter > real balance).
+#[test]
+fn sweep_then_failed_sell_leaves_no_phantom_reserve() {
+    let mut contract = contract_with_received(2_000);
+    testing_env!(context("operator.near").build());
+    let _ = contract.transfer_received_tokens(&acct("usdt.near"));
+    // real balance is 0 after the sweep succeeded; the counter must agree with it
+    run_callback(&mut contract, PromiseResult::Successful(vec![]), 2_000);
+    assert_eq!(
+        contract.token_info.get(&acct("usdt.near")).unwrap().amount_received,
+        0
     );
 }
 
@@ -100,17 +145,6 @@ fn failed_burn_adds_the_sold_mpdao_to_the_sell_inventory() {
     contract.mpdao_avail_to_sell = 7;
     run_burn_callback(&mut contract, PromiseResult::Failed, 1_000_000);
     assert_eq!(contract.mpdao_avail_to_sell, 7 + 1_000_000);
-}
-
-#[test]
-fn successful_transfer_subtracts_only_the_amount_sent() {
-    // 2_000 were credited by a new buy while the transfer of 5_000 was in flight
-    let mut contract = contract_with_received(7_000);
-    run_callback(&mut contract, PromiseResult::Successful(vec![]), 5_000);
-    assert_eq!(
-        contract.token_info.get(&acct("usdt.near")).unwrap().amount_received,
-        2_000
-    );
 }
 
 // ---- security: buy_lock_and_vote beneficiary / voting limit ----

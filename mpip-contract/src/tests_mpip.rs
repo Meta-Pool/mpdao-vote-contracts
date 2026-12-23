@@ -260,9 +260,17 @@ fn close_does_nothing_while_the_ballot_is_open() {
 }
 
 #[test]
-fn adjust_reads_the_voters_current_power_from_metavote() {
+#[should_panic(expected = "Only the operator or admin")]
+fn adjust_vote_tally_rejects_non_operator() {
     let mut contract = contract_with_alice_vote();
     testing_env!(builder("bot.near").build());
+    contract.adjust_vote_tally(0, acct("alice.near"));
+}
+
+#[test]
+fn adjust_reads_the_voters_current_power_from_metavote() {
+    let mut contract = contract_with_alice_vote();
+    testing_env!(builder("operator.near").build());
     contract.adjust_vote_tally(0, acct("alice.near"));
     let receipts = near_sdk::test_utils::get_created_receipts();
     let first = &receipts[0];

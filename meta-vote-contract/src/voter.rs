@@ -128,7 +128,20 @@ impl Voter {
         voter_id: &VoterId,
         contract_address: &ContractAddress,
     ) -> UnorderedMap<VotableObjId, u128> {
-        let id = format!("{}-{}", voter_id.to_string(), contract_address.as_str());
+        // Length-delimited, so no (voter_id, contract_address) pair can produce the same
+        // prefix as another pair. The old `"{voter}-{address}"` form was ambiguous when
+        // account ids contain '-' (e.g. voter "a-b" + address "c" vs voter "a" + address
+        // "b-c"). Maps that already exist keep the prefix stored in the voter record
+        // (read below), so only newly created maps use this form. The "v2:" tag keeps it
+        // disjoint from every old-form id, which can never start with "v2:" (an account id
+        // has no ':' and the old form puts '-' right after the voter id).
+        let voter_id = voter_id.to_string();
+        let id = format!(
+            "v2:{}:{}:{}",
+            voter_id.len(),
+            voter_id,
+            contract_address.as_str()
+        );
         self.vote_positions
             .get(&contract_address)
             .unwrap_or(UnorderedMap::new(StorageKey::VoterVotes {

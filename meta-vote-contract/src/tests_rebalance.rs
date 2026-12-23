@@ -298,3 +298,19 @@ fn rebalance_decrease_works_after_the_freeze_ends() {
         power / 2 - 1
     );
 }
+
+/// Regression (bounty #84): hyphenated voter ids + attacker-chosen contract_address used to
+/// give two different (voter, address) pairs the same storage prefix.
+#[test]
+fn vote_map_prefix_does_not_collide_for_hyphenated_ids() {
+    let c = new_contract();
+    let _ = c;
+    let v1 = Voter::new(&"a-b.near".to_string());
+    let v2 = Voter::new(&"a.near".to_string());
+    // a-b + "c"  vs  a + "b-c" are the classic collision under "{voter}-{address}"
+    let m1 = v1.get_vote_position_for_address(&"a-b".to_string(), &"c".to_string());
+    let m2 = v2.get_vote_position_for_address(&"a".to_string(), &"b-c".to_string());
+    let mut m1 = m1;
+    m1.insert(&"obj".to_string(), &1u128);
+    assert!(m2.get(&"obj".to_string()).is_none());
+}

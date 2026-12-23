@@ -201,6 +201,9 @@ impl MpipContract {
             "total voting power is zero, cannot start the voting period"
         );
         let mut proposal = self.internal_get_proposal(&mpip_id);
+        // State may have changed while the cross-contract call was in flight
+        require!(proposal.draft, "Proposal is no longer a draft");
+        require!(!proposal.canceled, "Proposal is canceled");
         let now = get_current_epoch_millis();
         proposal.vote_start_timestamp = Some(now);
         proposal.vote_end_timestamp = Some(now + self.voting_period);
@@ -543,6 +546,9 @@ impl MpipContract {
     /// The recorded power is never raised. A bot calls this for a voter it already
     /// saw sell, so the tally is corrected before the ballot ends.
     pub fn adjust_vote_tally(&mut self, mpip_id: MpipId, voter_id: AccountId) {
+        // Operator-only: a permissionless caller could lock in a temporary dip of a voter's
+        // power (the recorded vote is lower-only and can not be raised back afterwards).
+        self.assert_only_operator();
         let proposal = self.internal_get_proposal(&mpip_id);
         require!(!proposal.executed, "Proposal is already executed");
         require!(!proposal.canceled, "Proposal is canceled");
