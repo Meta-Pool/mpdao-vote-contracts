@@ -4,6 +4,30 @@ use near_sdk::json_types::U128;
 use near_sdk::{env, require, PromiseResult};
 
 impl MpipContract {
+    // Close progress lives under its own raw key, so the contract state layout does not change
+    // and no migration is needed. The first byte is far from any `StorageKey` variant index.
+    fn close_progress_key(mpip_id: MpipId) -> Vec<u8> {
+        [CLOSE_PROGRESS_PREFIX, &mpip_id.to_le_bytes()].concat()
+    }
+
+    /// Index of the next voter to reconcile, 0 before the close starts, `CLOSE_FINAL` at the end.
+    pub(crate) fn internal_read_close_progress(mpip_id: MpipId) -> u64 {
+        env::storage_read(&Self::close_progress_key(mpip_id))
+            .map(|bytes| u64::try_from_slice(&bytes).expect("Bad close progress"))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn internal_write_close_progress(mpip_id: MpipId, next_index: u64) {
+        env::storage_write(
+            &Self::close_progress_key(mpip_id),
+            &next_index.to_le_bytes(),
+        );
+    }
+
+    pub(crate) fn internal_is_close_final(mpip_id: MpipId) -> bool {
+        Self::internal_read_close_progress(mpip_id) == CLOSE_FINAL
+    }
+
     pub(crate) fn assert_only_admin(&self) {
         require!(
             self.admin_id == env::predecessor_account_id(),
