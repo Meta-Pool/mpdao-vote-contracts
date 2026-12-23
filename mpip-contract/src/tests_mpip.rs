@@ -381,3 +381,75 @@ fn create_proposal_callback_refunds_when_meta_vote_fails() {
     assert_eq!(id, None);
     assert_eq!(near_sdk::test_utils::get_created_receipts().len(), 1);
 }
+
+/// alice votes for with 500, then bob votes with `bob_vote` and 400
+fn contract_with_two_votes(bob_vote: VoteType) -> MpipContract {
+    let mut contract = contract_with_alice_vote();
+    with_promise_result("400");
+    contract.vote_proposal_callback(0, acct("bob.near"), bob_vote, U128(0), String::new());
+    contract
+}
+
+#[test]
+#[should_panic(expected = "is not the next voter to reconcile")]
+fn close_cannot_skip_a_batch() {
+    let mut contract = contract_with_two_votes(VoteType::For);
+    after_the_ballot("operator.near");
+    // alice (index 0) sold; starting at bob would leave her full power in the tally
+    contract.process_voting_status_from(0, 1);
+}
+
+#[test]
+fn close_continues_where_the_last_batch_ended() {
+    let mut contract = contract_with_two_votes(VoteType::For);
+    after_the_ballot("mpip.near");
+    with_promise_result("0");
+    contract.reconcile_votes_for_close_callback(0, vec![acct("alice.near")], 1);
+    assert_eq!(contract.get_close_next_index(0), Some(1));
+
+    after_the_ballot("operator.near");
+    contract.process_voting_status(0);
+    let receipts = near_sdk::test_utils::get_created_receipts();
+    match &receipts[0].actions[0] {
+        near_sdk::mock::VmAction::FunctionCall { args, .. } => {
+            assert!(String::from_utf8(args.clone()).unwrap().contains("bob.near"));
+        }
+        other => panic!("unexpected action {:?}", other),
+    }
+}
+
+#[test]
+fn a_rejected_proposal_cannot_be_executed_by_closing_it_again() {
+    let mut contract = contract_with_two_votes(VoteType::Against);
+    // the ballot is lost 300 to 400
+    with_promise_result("300");
+    contract.adjust_vote_tally_callback(0, acct("alice.near"));
+    after_the_ballot("mpip.near");
+    with_promise_results(&["300", "400"]);
+    contract.reconcile_votes_for_close_callback(0, vec![acct("alice.near"), acct("bob.near")], 2);
+    assert!(!contract.internal_get_proposal(&0).executed);
+
+    // bob unlocks weeks later; neither a new close nor an adjust may change the result
+    with_promise_results(&["300", "0"]);
+    contract.reconcile_votes_for_close_callback(0, vec![acct("alice.near"), acct("bob.near")], 2);
+    with_promise_result("0");
+    contract.adjust_vote_tally_callback(0, acct("bob.near"));
+    assert!(!contract.internal_get_proposal(&0).executed);
+    assert_eq!(contract.internal_get_proposal_vote(0).against_votes, 400);
+    after_the_ballot("operator.near");
+    contract.process_voting_status(0);
+    assert!(near_sdk::test_utils::get_created_receipts().is_empty());
+    assert!(matches!(contract.get_proposal_state(0), MpipState::Rejected));
+}
+
+#[test]
+fn a_repeated_batch_does_not_move_the_progress() {
+    let mut contract = contract_with_two_votes(VoteType::For);
+    after_the_ballot("mpip.near");
+    with_promise_result("500");
+    contract.reconcile_votes_for_close_callback(0, vec![acct("alice.near")], 1);
+    with_promise_result("500");
+    contract.reconcile_votes_for_close_callback(0, vec![acct("alice.near")], 1);
+    assert_eq!(contract.get_close_next_index(0), Some(1));
+    assert!(!contract.internal_get_proposal(&0).executed);
+}

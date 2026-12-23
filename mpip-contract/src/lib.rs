@@ -546,6 +546,10 @@ impl MpipContract {
         let proposal = self.internal_get_proposal(&mpip_id);
         require!(!proposal.executed, "Proposal is already executed");
         require!(!proposal.canceled, "Proposal is canceled");
+        require!(
+            !Self::internal_is_close_final(mpip_id),
+            "The result of this proposal is final"
+        );
         self.assert_has_voted(mpip_id, voter_id.clone());
         ext_metavote::ext(self.meta_vote_contract_address.clone())
             .with_static_gas(GAS_FOR_GET_VOTING_POWER)
@@ -568,6 +572,9 @@ impl MpipContract {
     fn apply_lower_vote_power(&mut self, mpip_id: MpipId, voter_id: &AccountId, current: u128) {
         let proposal = self.internal_get_proposal(&mpip_id);
         if proposal.executed || proposal.canceled || !self.internal_has_voted(&mpip_id, voter_id) {
+            return;
+        }
+        if Self::internal_is_close_final(mpip_id) {
             return;
         }
         let mut proposal_vote = self.internal_get_proposal_vote(mpip_id);
@@ -623,19 +630,35 @@ impl MpipContract {
     /// After the ballot ends, re-read each voter's current MetaVote power, lower any
     /// vote that dropped, then mark the proposal executed if quorum still holds
     /// and for votes exceed against votes.
-    /// One call covers `RECONCILE_BATCH` voters. When the log asks to continue,
-    /// call `process_voting_status_from` with that index. Attach at least 130 Tgas.
+    /// One call covers `RECONCILE_BATCH` voters. The contract remembers how far it got, so
+    /// calling this again continues with the next batch. Attach at least 130 Tgas.
+    /// The last batch decides the result once: executed, or rejected for good.
     pub fn process_voting_status(&mut self, mpip_id: MpipId) {
         self.assert_only_operator();
-        self.internal_reconcile_and_close(mpip_id, 0);
+        self.internal_reconcile_and_close(mpip_id);
     }
 
+    /// Same as `process_voting_status`, for callers that pass the index from the log.
+    /// `from_index` has to be the next voter to reconcile, so no batch can be skipped.
     pub fn process_voting_status_from(&mut self, mpip_id: MpipId, from_index: u64) {
         self.assert_only_operator();
-        self.internal_reconcile_and_close(mpip_id, from_index);
+        let next = self.get_close_next_index(mpip_id);
+        require!(
+            next == Some(from_index),
+            format!("from_index {} is not the next voter to reconcile: {:?}", from_index, next)
+        );
+        self.internal_reconcile_and_close(mpip_id);
     }
 
-    fn internal_reconcile_and_close(&mut self, mpip_id: MpipId, from_index: u64) {
+    /// Index of the next voter the close has to reconcile. `None` once the result is final.
+    pub fn get_close_next_index(&self, mpip_id: MpipId) -> Option<u64> {
+        match Self::internal_read_close_progress(mpip_id) {
+            CLOSE_FINAL => None,
+            next => Some(next),
+        }
+    }
+
+    fn internal_reconcile_and_close(&mut self, mpip_id: MpipId) {
         let proposal = self.internal_get_proposal(&mpip_id);
         if proposal.executed || proposal.canceled || proposal.draft {
             return;
@@ -644,14 +667,23 @@ impl MpipContract {
             Some(end) => end,
             None => return,
         };
-        if get_current_epoch_millis() < end {
+        // `<=` because a vote is still accepted in the millisecond the ballot ends
+        if get_current_epoch_millis() <= end {
             return;
         }
+        let from_index = match self.get_close_next_index(mpip_id) {
+            Some(next) => next,
+            None => {
+                log!("The result of proposal {} is final", mpip_id);
+                return;
+            }
+        };
         let proposal_vote = self.internal_get_proposal_vote(mpip_id);
         let keys = proposal_vote.has_voted.keys_as_vector();
         let len = keys.len();
         if len == 0 {
             self.close_proposal_if_quorum(mpip_id);
+            Self::internal_write_close_progress(mpip_id, CLOSE_FINAL);
             return;
         }
         require!(from_index < len, "from_index is past the last voter");
@@ -688,6 +720,13 @@ impl MpipContract {
             env::promise_results_count() == voter_ids.len() as u64,
             "Missing MetaVote results"
         );
+        // Two calls can be in flight for the same batch. The first one to come back moves the
+        // progress; the other one is for a batch that is already done.
+        let from_index = next_index - voter_ids.len() as u64;
+        if self.get_close_next_index(mpip_id) != Some(from_index) {
+            log!("Batch before index {} was already reconciled", next_index);
+            return;
+        }
         for (index, voter_id) in voter_ids.iter().enumerate() {
             let current = match env::promise_result(index as u64) {
                 PromiseResult::Successful(result) => {
@@ -703,7 +742,12 @@ impl MpipContract {
         let total = self.internal_get_proposal_vote(mpip_id).has_voted.len();
         if next_index >= total {
             self.close_proposal_if_quorum(mpip_id);
+            // Final for a rejection too. Closing again later would re-read voting power that
+            // changed after the ballot, and against votes that went away could turn a
+            // rejected proposal into an executed one.
+            Self::internal_write_close_progress(mpip_id, CLOSE_FINAL);
         } else {
+            Self::internal_write_close_progress(mpip_id, next_index);
             log!(
                 "Reconciled votes before index {}. Call process_voting_status_from({}, {}) to continue.",
                 next_index,
