@@ -73,6 +73,13 @@ impl MetaVoteContract {
         let mut pseudo = self.internal_get_voter(&pseudo_id);
         pseudo.locking_positions.clear();
         for address in addresses {
+            // Removing the outer entry only drops the inner map's header (its length). Its keys
+            // and values stay in storage, and the next map created for the same voter and
+            // address reuses the prefix, so the old votes would be readable again with no
+            // matching global tally. Clear the inner map first.
+            if let Some(mut votes_for_address) = pseudo.vote_positions.get(&address) {
+                votes_for_address.clear();
+            }
             pseudo.vote_positions.remove(&address);
         }
         pseudo.available_voting_power = 0;
