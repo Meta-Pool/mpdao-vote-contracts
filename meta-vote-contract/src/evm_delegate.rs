@@ -151,6 +151,22 @@ impl MetaVoteContract {
         )
     }
 
+    // local fn: nothing left in the pseudo account that only its delegate can move
+    fn assert_pseudo_account_is_empty(&self, evm_address: &EvmAddress) {
+        let pseudo_account = utils::pseudo_near_address(evm_address);
+        let voter = self.internal_get_voter(&pseudo_account);
+        require!(
+            voter.locking_positions.is_empty() && voter.vote_positions.is_empty(),
+            "Remove the votes and have the mirrored locks realized before removing the delegation."
+        );
+        require!(
+            self.claimable_stnear.get(&pseudo_account).unwrap_or_default() == 0
+                && self.claimable_mpdao.get(&pseudo_account).unwrap_or_default() == 0
+                && self.claimable_unlocked_mpdao.get(&pseudo_account).unwrap_or_default() == 0,
+            "Claim the pending rewards before removing the delegation."
+        );
+    }
+
     // local fn: verify delegation and compose pseudo account
     fn verify_delegate(&self, evm_address: &EvmAddress) -> String {
         // get delegations for predecessor_account_id
@@ -216,6 +232,10 @@ impl MetaVoteContract {
             let predecessor = env::predecessor_account_id().as_str().to_string();
             // this evm_address is delegated
             if existing_delegation.0.eq(&predecessor) {
+                // New pre-delegations are refused, so this removal cannot be undone. The delegate
+                // is the only account that can claim, unvote or realize for the pseudo account,
+                // so anything still in it would be stuck for good.
+                self.assert_pseudo_account_is_empty(&evm_address);
                 // remove from signatures
                 self.evm_delegation_signatures.remove(&evm_address);
                 // remove from delegate's vector
