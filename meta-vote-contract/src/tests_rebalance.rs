@@ -151,7 +151,7 @@ fn contract_with_frozen_vote(freeze_end_ms: u64) -> (MetaVoteContract, u128) {
     let mut contract = new_contract();
     let voter_id = "carol.near".to_string();
     let mut voter = contract.internal_get_voter(&voter_id);
-    contract.internal_create_locking_position(&mut voter, 200 * ONE_MPDAO, 60);
+    contract.internal_create_locking_position(&mut voter, 400 * ONE_MPDAO, 60);
     contract.voters.insert(&voter_id, &voter);
     let power = contract.internal_get_voter(&voter_id).available_voting_power;
     testing_env!(context("carol.near").build());
@@ -194,10 +194,10 @@ fn rebalance_to_zero_is_blocked_by_the_freeze() {
 fn rebalance_decrease_on_another_object_is_not_affected_by_the_freeze() {
     let (mut contract, power) = contract_with_frozen_vote(frozen_until());
     testing_env!(context("carol.near").build());
-    contract.rebalance(U128(1), GRANTS.to_string(), OTHER_OBJ.to_string());
+    contract.rebalance(U128(MIN_VOTE_POWER), GRANTS.to_string(), OTHER_OBJ.to_string());
     assert_eq!(
         contract.internal_get_voter(&"carol.near".to_string()).available_voting_power,
-        power - power / 2 - 1
+        power - power / 2 - MIN_VOTE_POWER
     );
 }
 
@@ -292,9 +292,31 @@ fn reducing_a_self_delegation_does_not_free_voting_power() {
 fn rebalance_decrease_works_after_the_freeze_ends() {
     let (mut contract, power) = contract_with_frozen_vote(frozen_until());
     testing_env!(context_at("carol.near", (frozen_until() + 1) * 1_000_000).build());
-    contract.rebalance(U128(1), GRANTS.to_string(), FROZEN_OBJ.to_string());
+    contract.rebalance(U128(MIN_VOTE_POWER), GRANTS.to_string(), FROZEN_OBJ.to_string());
     assert_eq!(
         contract.internal_get_voter(&"carol.near".to_string()).available_voting_power,
-        power / 2 - 1
+        power / 2 - MIN_VOTE_POWER
     );
+}
+
+#[test]
+#[should_panic(expected = "A vote cannot be left below 100 VP")]
+fn rebalance_cannot_leave_a_dust_vote() {
+    let mut contract = new_contract();
+    add_voter(&mut contract, "alice.near");
+    testing_env!(context("alice.near").build());
+    contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), "a".to_string());
+    contract.rebalance(U128(1), "app.near".to_string(), "a".to_string());
+}
+
+#[test]
+fn rebalance_to_zero_still_removes_a_minimum_size_vote() {
+    let mut contract = new_contract();
+    add_voter(&mut contract, "alice.near");
+    testing_env!(context("alice.near").build());
+    contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), "a".to_string());
+    contract.rebalance(U128(0), "app.near".to_string(), "a".to_string());
+    let alice = contract.internal_get_voter(&"alice.near".to_string());
+    assert_eq!(alice.sum_used_votes(), 0);
+    assert!(alice.vote_positions.is_empty());
 }
