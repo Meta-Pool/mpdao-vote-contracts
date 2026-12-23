@@ -90,3 +90,41 @@ fn same_account_with_swapped_signature_is_not_confirmed() {
         "sig-alice.near".to_string(),
     );
 }
+
+fn confirmed_delegation() -> (MetaVoteContract, String) {
+    let mut contract = new_contract();
+    contract
+        .evm_delegates
+        .insert(&"alice.near".to_string(), &vec![ETH.to_string()]);
+    contract
+        .evm_delegation_signatures
+        .insert(ETH.to_string(), ("alice.near".to_string(), "sig".to_string()));
+    (contract, format!("{ETH}.evmp.near"))
+}
+
+#[test]
+fn an_empty_pseudo_account_can_drop_its_delegation() {
+    let (mut contract, _) = confirmed_delegation();
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.remove_delegated_evm_address(ETH.to_string());
+    assert!(contract.get_delegate(ETH.to_string()).is_none());
+}
+
+#[test]
+#[should_panic(expected = "Claim the pending rewards before removing the delegation.")]
+fn delegation_with_unclaimed_rewards_cannot_be_removed() {
+    let (mut contract, pseudo) = confirmed_delegation();
+    contract.add_claimable_stnear(&pseudo, 1);
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.remove_delegated_evm_address(ETH.to_string());
+}
+
+#[test]
+#[should_panic(expected = "Remove the votes and have the mirrored locks realized")]
+fn delegation_with_mirrored_locks_cannot_be_removed() {
+    let (mut contract, _) = confirmed_delegation();
+    testing_env!(context("operator.near").build());
+    contract.operator_mirror_lps(ETH.to_string(), vec![(30, U128(ONE_MPDAO))]);
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.remove_delegated_evm_address(ETH.to_string());
+}
