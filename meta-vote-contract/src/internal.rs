@@ -42,6 +42,13 @@ impl MetaVoteContract {
             amount >= MIN_GIFT_LOCK,
             "Minimum lock for another account is 1000 mpDAO."
         );
+        // Only the voter itself can unlock and withdraw, so a lock written for a string that is
+        // not an account id can never be recovered, and its key is storage the contract pays for.
+        // The parse also bounds the key to the length of an account id.
+        require!(
+            voter_id.parse::<AccountId>().is_ok(),
+            "The account that receives the lock is not a valid NEAR account id."
+        );
     }
 
     /// get the delegated vote amount for a delegate (user_id == votable object_id)
