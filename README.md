@@ -64,7 +64,14 @@ pub fn get_total_votes(
 
 // votes by app (contract)
 // returns [[votable_bj_id, vote_amount],[votable_bj_id, vote_amount]...]
-pub fn get_votes_by_app(&self, app_or_contract_address: String) -> Vec<(String, U128String)>;
+// optional paging: call with from_index and limit until a page returns fewer than limit entries,
+// reading every page at the same block. Without them the whole list is returned.
+pub fn get_votes_by_app(
+    &self,
+    app_or_contract_address: String,
+    from_index: Option<u32>,
+    limit: Option<u32>,
+) -> Vec<(String, U128String)>;
 
 pub fn get_votes_by_voter(
     &self,
