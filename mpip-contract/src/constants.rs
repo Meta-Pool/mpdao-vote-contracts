@@ -19,6 +19,10 @@ pub const GAS_FOR_RESOLVE_VOTE: Gas = Gas(11 * TGAS);
 /// One close step re-reads this many voters, then the operator continues.
 pub const RECONCILE_BATCH: u64 = 10;
 pub const GAS_FOR_RECONCILE_CALLBACK: Gas = Gas(30 * TGAS);
+/// Raw storage key prefix for the close progress of a proposal.
+pub const CLOSE_PROGRESS_PREFIX: &[u8] = b"close:";
+/// Progress value once the last batch decided the result.
+pub const CLOSE_FINAL: u64 = u64::MAX;
 
 #[derive(BorshSerialize, BorshDeserialize, BorshStorageKey)]
 pub enum StorageKey {
