@@ -116,3 +116,31 @@ fn second_realize_reverts() {
     contract.realize_mirror(ETH.to_string());
     contract.realize_mirror(ETH.to_string());
 }
+
+/// After a realize, the pseudo account starts from an empty vote map. The old entries used to
+/// stay under the same storage prefix and came back as soon as it voted on that address again.
+#[test]
+fn realized_votes_do_not_come_back_when_the_pseudo_account_votes_again() {
+    let mut contract = new_contract();
+    mirror(&mut contract, 400 * ONE_MPDAO);
+    let pseudo_id = pseudo();
+    testing_env!(context(&pseudo_id).build());
+    contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), "prop-1".to_string());
+    link_delegate(&mut contract, "alice.near");
+    testing_env!(context("operator.near").build());
+    contract.realize_mirror(ETH.to_string());
+
+    // someone gifts a lock to the pseudo account and its delegate votes on the same address
+    let mut voter = contract.internal_get_voter(&pseudo_id);
+    contract.deposit_locking_position(1_000 * ONE_MPDAO, 30, &pseudo_id, &mut voter);
+    testing_env!(context(&pseudo_id).build());
+    contract.vote(U128(MIN_VOTE_POWER), "app.near".to_string(), "prop-2".to_string());
+
+    let votes = |object: &str| {
+        contract
+            .get_votes_for_object(pseudo(), "app.near".to_string(), object.to_string())
+            .0
+    };
+    assert_eq!(votes("prop-1"), 0);
+    assert_eq!(votes("prop-2"), MIN_VOTE_POWER);
+}
