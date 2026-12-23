@@ -15,7 +15,8 @@ pub const MIN_GIFT_LOCK: u128 = 1_000 * ONE_MPDAO;
 pub const E18: u128 = 1_000_000_000_000_000_000; // to convert 6 decimals to 24 decimals
 /// One displayed VP. Voting power has 24 decimals; 1 mpDAO locked for 60 days is 1 VP.
 pub const ONE_VP: u128 = ONE_MPDAO * E18;
-/// A vote() must allocate at least this much. Smaller changes still go through rebalance.
+/// A vote() must allocate at least this much, and rebalance() cannot leave a vote below it.
+/// Changes smaller than this still go through rebalance.
 pub const MIN_VOTE_POWER: u128 = 100 * ONE_VP;
 pub const TGAS: u64 = 1_000_000_000_000;
 
