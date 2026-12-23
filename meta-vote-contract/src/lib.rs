@@ -834,6 +834,16 @@ impl MetaVoteContract {
                     &contract_address,
                     &votable_object_id,
                 );
+            } else {
+                // vote() only creates entries of at least MIN_VOTE_POWER, because every entry is
+                // storage the contract pays for. Without the same floor here, one 100 VP lock can
+                // vote, rebalance down to 1 yocto-VP to get its power back, and repeat until every
+                // slot holds a dust entry. Use 0 to remove the vote. Legacy delegations are exempt:
+                // no new ones can be created, so they cannot be used to add entries.
+                require!(
+                    voting_power >= MIN_VOTE_POWER,
+                    "A vote cannot be left below 100 VP. Use 0 to remove it."
+                );
             }
             let remove_votes = votes - voting_power;
             // Self-delegation does not free voting power: the same amount leaves
