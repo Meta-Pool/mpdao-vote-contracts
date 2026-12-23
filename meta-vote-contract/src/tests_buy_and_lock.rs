@@ -333,3 +333,22 @@ fn full_voter_cannot_add_new_address() {
         contract.vote(U128(MIN_VOTE_POWER), format!("a{}.near", i), "x".to_string());
     }
 }
+
+#[test]
+#[should_panic(expected = "is not a valid NEAR account id")]
+fn gifted_deposit_to_an_invalid_account_is_rejected() {
+    let mut contract = new_contract();
+    testing_env!(context("mpdao.near").build());
+    contract.ft_on_transfer(
+        acct("gifter.near"),
+        U128(MIN_GIFT_LOCK),
+        "[\"Not An Account!\",30]".to_string(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "is not a valid NEAR account id")]
+fn buy_and_lock_for_an_overlong_beneficiary_is_rejected() {
+    let mut contract = contract_with_near_buys();
+    buy(&mut contract, "dao.near", 2_000 * ONE_NEAR, Some(&"x".repeat(2_000)), None);
+}
