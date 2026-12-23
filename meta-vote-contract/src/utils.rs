@@ -36,6 +36,17 @@ pub fn pseudo_near_address(external_address: &String) -> String {
     format!("{}.evmp.near", external_address)
 }
 
+/// True for `{40 hex digits, optional 0x}.evmp.near`, in any letter case.
+pub fn is_pseudo_near_address(voter_id: &str) -> bool {
+    match voter_id.strip_suffix(".evmp.near") {
+        Some(address) => {
+            let hex = address.strip_prefix("0x").unwrap_or(address);
+            hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        }
+        None => false,
+    }
+}
+
 pub fn assert_at_least_1_mpdao(mpdao_amount: MpDAOAmount) {
     assert!(
         mpdao_amount >= ONE_MPDAO,

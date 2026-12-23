@@ -10,6 +10,11 @@ pub const MAX_VOTE_TARGET_BYTES: usize = 128;
 pub const MAX_VOTE_OBJECTS_PER_ADDRESS: u64 = 256;
 /// `update_airdrop_user_data` charges a fixed fee, so the payload has to be bounded.
 pub const MAX_AIRDROP_DATA_BYTES: usize = 4_096;
+/// Entries in one `for-claims:` transfer. ft_on_transfer takes no attached deposit, so a key
+/// has no registration fee: each entry must be cheap to validate and bounded in number, and
+/// (see distribute_for_claims) each account string is checked as a real AccountId, which also
+/// caps its byte length far below an arbitrary string.
+pub const MAX_FOR_CLAIMS_ENTRIES: usize = 200;
 /// A lock paid by someone other than the recipient. 1,000 whole mpDAO.
 pub const MIN_GIFT_LOCK: u128 = 1_000 * ONE_MPDAO;
 pub const E18: u128 = 1_000_000_000_000_000_000; // to convert 6 decimals to 24 decimals
