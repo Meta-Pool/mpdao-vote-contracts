@@ -113,3 +113,53 @@ fn failed_sale_merges_into_existing_lock_of_same_duration() {
     let positions = contract.get_all_locking_positions("alice.near".to_string());
     assert_eq!(positions.len(), 5);
 }
+
+fn enable_usdt_sales(contract: &mut MetaVoteContract) {
+    let usdt = acct("usdt.near");
+    testing_env!(context("owner.near").attached_deposit(1).build());
+    contract.set_token_info(&usdt, 6);
+    contract.enable_token(&usdt, true);
+    testing_env!(context("operator.near").attached_deposit(1).build());
+    contract.update_mpdao_prices(vec![crate::buy_and_lock::UpdatePriceJsonItem {
+        token_contract: usdt.clone(),
+        mpdao_per_token_e9: near_sdk::json_types::U64(20_000_000_000),
+        paused: false,
+    }]);
+    let mut info = contract.token_info.get(&usdt).unwrap();
+    info.amount_received = 1_000_000_000;
+    contract.token_info.insert(&usdt, &info);
+}
+
+/// The loop from the report: sell every position, refill the slots while the payouts are
+/// pending, make the payouts fail, repeat. One round can go over the limit, a second cannot.
+#[test]
+#[should_panic(expected = "You have more than 5 locking positions")]
+fn a_voter_over_the_slot_limit_cannot_sell_again() {
+    let mut contract = new_contract();
+    fill_all_locking_slots(&mut contract);
+    failed_sale_callback(&mut contract, 200, 0, 0);
+    enable_usdt_sales(&mut contract);
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.sell_locking_position(0);
+}
+
+#[test]
+fn a_voter_at_the_slot_limit_can_still_sell() {
+    let mut contract = new_contract();
+    fill_all_locking_slots(&mut contract);
+    enable_usdt_sales(&mut contract);
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.sell_locking_position(0);
+    assert_eq!(contract.get_all_locking_positions("alice.near".to_string()).len(), 4);
+}
+
+/// Putting the position back must not turn a lock into mpDAO that can be withdrawn at once.
+#[test]
+#[should_panic(expected = "Nothing to withdraw.")]
+fn a_failed_sale_with_full_slots_does_not_release_the_lock() {
+    let mut contract = new_contract();
+    fill_all_locking_slots(&mut contract);
+    failed_sale_callback(&mut contract, 300, 0, 0);
+    testing_env!(context("alice.near").attached_deposit(1).build());
+    contract.withdraw_all();
+}

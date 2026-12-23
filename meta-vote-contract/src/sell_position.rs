@@ -439,6 +439,7 @@ impl MetaVoteContract {
         let seller = env::predecessor_account_id();
         let voter_id = seller.to_string();
         let mut voter = self.internal_get_voter_or_panic(&voter_id);
+        self.assert_not_over_the_slot_limit(&voter);
         let position = voter.get_position(index);
         require!(
             sell_pricing_days(&position).is_some(),
@@ -506,6 +507,7 @@ impl MetaVoteContract {
         let seller = env::predecessor_account_id();
         let voter_id = seller.to_string();
         let mut voter = self.internal_get_voter_or_panic(&voter_id);
+        self.assert_not_over_the_slot_limit(&voter);
         let mut position = voter.get_position(index);
         let pricing_days = sell_pricing_days(&position);
         require!(
@@ -582,6 +584,22 @@ impl MetaVoteContract {
             payout_token,
             sell_discount_bps(days),
         )
+    }
+
+    /// A failed sale is always put back, even when the seller has no free slot, because the
+    /// mpDAO would be lost otherwise. That can leave the voter over `max_locking_positions`:
+    /// sell everything, refill the slots, and make the USDT transfers fail. Refusing to sell
+    /// while over the limit stops that from being repeated, so a voter never holds more than
+    /// twice the limit. The position has to go back as it was: crediting the mpDAO to the free
+    /// balance instead would let a seller skip the unbond period by making the sale fail.
+    fn assert_not_over_the_slot_limit(&self, voter: &Voter) {
+        require!(
+            voter.locking_positions.len() <= self.max_locking_positions as u64,
+            format!(
+                "You have more than {} locking positions. Clear or merge some before selling.",
+                self.max_locking_positions
+            )
+        );
     }
 
     fn pay_sale(
@@ -785,6 +803,7 @@ impl MetaVoteContract {
             // No max_locking_positions check here: this is a rollback of a position the
             // seller already owned. Anyone can fill the seller's slots by gifting locks,
             // and a panic would leave the mpDAO orphaned (position removed, sale failed).
+            // assert_not_over_the_slot_limit keeps this from growing without bound.
             voter.locking_positions.push(&LockingPosition::new(
                 mpdao_amount,
                 locking_days,
